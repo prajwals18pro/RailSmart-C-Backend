@@ -1,0 +1,30 @@
+name: RailSmart C Backend Build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install compiler
+        run: sudo apt-get update && sudo apt-get install -y gcc
+
+      - name: Download Mongoose
+        run: |
+          git clone --depth 1 https://github.com/cesanta/mongoose.git /tmp/mongoose
+          cp /tmp/mongoose/mongoose.c .
+          cp /tmp/mongoose/mongoose.h .
+
+      - name: Compile C backend
+        run: gcc -std=c11 -O2 -Wall -Wextra main.c mongoose.c -o railsmart -pthread
+
+      - name: Build successful
+        run: echo "RailSmart C backend compiled successfully!"
