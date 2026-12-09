@@ -5,6 +5,7 @@
 // Data Structures:
 // 1. Array - Confirmed Passengers
 // 2. Circular FIFO Queue - Waiting Passengers
+// 3. Array - Cancelled Passengers
 //
 // API Server: Mongoose
 // ==============================================
@@ -38,6 +39,7 @@ typedef struct {
     int seatNumber;
     int waitingNumber;
     int fare;
+    char cancelledAt[30];
 } Passenger;
 
 // ==============================================
@@ -99,6 +101,26 @@ int isBlank(const char *text) {
     }
 
     return 1;
+}
+
+// ==============================================
+// CANCELLATION TIMESTAMP
+// ==============================================
+
+void setCancellationTime(Passenger *p) {
+    time_t now = time(NULL);
+    struct tm *local = localtime(&now);
+
+    if (local != NULL) {
+        strftime(
+            p->cancelledAt,
+            sizeof(p->cancelledAt),
+            "%d-%m-%Y %I:%M:%S %p",
+            local
+        );
+    } else {
+        strcpy(p->cancelledAt, "Time unavailable");
+    }
 }
 
 // ==============================================
@@ -180,11 +202,6 @@ void deleteConfirmed(int index) {
 
 // ==============================================
 // SEARCH PASSENGER
-//
-// Returns:
-// Confirmed: array index
-// Waiting: logical queue position
-// Not found: -1
 // ==============================================
 
 int findPassenger(const char *pnr, int *isWaiting) {
@@ -303,8 +320,6 @@ int bookTicket(Passenger *passenger) {
 
 // ==============================================
 // CANCEL WAITING PASSENGER
-//
-// index is a logical queue position.
 // ==============================================
 
 int cancelWaiting(int index) {
@@ -316,6 +331,10 @@ int cancelWaiting(int index) {
     int actualIndex = (queueFront + index) % MAX_PASSENGERS;
 
     Passenger cancelled = waitingQueue[actualIndex];
+
+    setCancellationTime(&cancelled);
+
+    strcpy(cancelled.status, "CANCELLED");
 
     if (cancelledCount < MAX_PASSENGERS) {
         cancelledPassengers[cancelledCount++] = cancelled;
@@ -385,6 +404,10 @@ int cancelTicket(const char *pnr) {
     // Cancel confirmed passenger.
 
     Passenger cancelled = confirmedPassengers[index];
+
+    setCancellationTime(&cancelled);
+
+    strcpy(cancelled.status, "CANCELLED");
 
     if (cancelledCount < MAX_PASSENGERS) {
         cancelledPassengers[cancelledCount++] = cancelled;
@@ -467,9 +490,7 @@ static void event_handler(
 
     struct mg_http_message *hm = ev_data;
 
-    // ==========================================
     // OPTIONS PREFLIGHT
-    // ==========================================
 
     if (mg_match(hm->method, mg_str("OPTIONS"), NULL)) {
 
@@ -736,7 +757,7 @@ static void event_handler(
             return;
         }
 
-        // Confirmed passengers.
+        // CONFIRMED PASSENGERS
 
         for (int i = 0; i < confirmedCount; i++) {
 
@@ -799,7 +820,7 @@ static void event_handler(
             return;
         }
 
-        // Waiting passengers.
+        // WAITING PASSENGERS
 
         for (int i = 0; i < waitingCount; i++) {
 
@@ -852,6 +873,62 @@ static void event_handler(
                 return;
             }
         }
+
+        // CANCELLATION HISTORY
+
+        next = mg_mprintf("%s],\"cancellations\":[", json);
+
+        mg_free(json);
+        json = next;
+
+        if (json == NULL) {
+            mg_http_reply(c, 500, HEADERS,
+                "{\"success\":false,\"message\":\"Memory error\"}\n");
+            return;
+        }
+
+        for (int i = 0; i < cancelledCount; i++) {
+
+            Passenger *p = &cancelledPassengers[i];
+
+            char *item = mg_mprintf(
+                "%s{"
+                "\"name\":%m,"
+                "\"pnr\":%m,"
+                "\"train\":\"RailSmart Express\","
+                "\"seatNumber\":%d,"
+                "\"cancelledAt\":%m"
+                "}",
+
+                i ? "," : "",
+                MG_ESC(p->name),
+                MG_ESC(p->pnr),
+                p->seatNumber,
+                MG_ESC(p->cancelledAt)
+            );
+
+            if (item == NULL) {
+                mg_free(json);
+                mg_http_reply(c, 500, HEADERS,
+                    "{\"success\":false,\"message\":\"Memory error\"}\n");
+                return;
+            }
+
+            next = mg_mprintf("%s%s", json, item);
+
+            mg_free(json);
+            mg_free(item);
+
+            json = next;
+
+            if (json == NULL) {
+                mg_http_reply(c, 500, HEADERS,
+                    "{\"success\":false,\"message\":\"Memory error\"}\n");
+                return;
+            }
+        }
+
+        // CLOSE JSON RESPONSE
 
         next = mg_mprintf("%s]}", json);
 
@@ -932,6 +1009,7 @@ int main(void) {
     printf("Data Structure   : Array + FIFO Queue\n");
     printf("Total Seats      : %d\n", TOTAL_SEATS);
     printf("Server Port      : %s\n", port);
+    printf("Cancellation     : History Enabled\n");
     printf("Status           : RUNNING\n");
     printf("====================================\n");
 
