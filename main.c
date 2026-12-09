@@ -4,7 +4,7 @@
 //
 // Data Structures:
 // 1. Array - Confirmed Passengers
-// 2. FIFO Queue - Waiting Passengers
+// 2. Circular FIFO Queue - Waiting Passengers
 //
 // API Server: Mongoose
 // ==============================================
@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
+#include <ctype.h>
 
 #define TOTAL_SEATS 4
 #define MAX_PASSENGERS 200
@@ -42,17 +44,13 @@ typedef struct {
 // DATA STRUCTURES
 // ==============================================
 
-// Array for confirmed passengers
 Passenger confirmedPassengers[MAX_PASSENGERS];
 int confirmedCount = 0;
 
-// FIFO Queue for waiting passengers
 Passenger waitingQueue[MAX_PASSENGERS];
 int queueFront = 0;
-int queueRear = 0;
 int waitingCount = 0;
 
-// Cancellation history
 Passenger cancelledPassengers[MAX_PASSENGERS];
 int cancelledCount = 0;
 
@@ -73,6 +71,35 @@ const char *stations[] = {
 };
 
 #define STATION_COUNT 9
+
+// ==============================================
+// COMMON CORS HEADERS
+// ==============================================
+
+static const char *HEADERS =
+    "Content-Type: application/json\r\n"
+    "Access-Control-Allow-Origin: *\r\n"
+    "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+    "Access-Control-Allow-Headers: Content-Type\r\n";
+
+// ==============================================
+// HELPER FUNCTIONS
+// ==============================================
+
+int isBlank(const char *text) {
+    if (text == NULL || *text == '\0') {
+        return 1;
+    }
+
+    while (*text) {
+        if (!isspace((unsigned char)*text)) {
+            return 0;
+        }
+        text++;
+    }
+
+    return 1;
+}
 
 // ==============================================
 // FIFO QUEUE OPERATIONS
@@ -105,6 +132,10 @@ int dequeue(Passenger *passenger) {
 
     waitingCount--;
 
+    if (waitingCount == 0) {
+        queueFront = 0;
+    }
+
     return 1;
 }
 
@@ -112,17 +143,18 @@ int dequeue(Passenger *passenger) {
 // ARRAY OPERATIONS
 // ==============================================
 
-int insertConfirmed(Passenger passenger) {
+int insertConfirmed(Passenger *passenger) {
 
     if (confirmedCount >= TOTAL_SEATS) {
         return 0;
     }
 
-    passenger.seatNumber = confirmedCount + 1;
+    passenger->seatNumber = confirmedCount + 1;
+    passenger->waitingNumber = 0;
 
-    strcpy(passenger.status, "CONFIRMED");
+    strcpy(passenger->status, "CONFIRMED");
 
-    confirmedPassengers[confirmedCount] = passenger;
+    confirmedPassengers[confirmedCount] = *passenger;
 
     confirmedCount++;
 
@@ -136,28 +168,30 @@ void deleteConfirmed(int index) {
     }
 
     for (int i = index; i < confirmedCount - 1; i++) {
-
-        confirmedPassengers[i] =
-            confirmedPassengers[i + 1];
+        confirmedPassengers[i] = confirmedPassengers[i + 1];
     }
 
     confirmedCount--;
 
     for (int i = 0; i < confirmedCount; i++) {
-
         confirmedPassengers[i].seatNumber = i + 1;
     }
 }
 
 // ==============================================
 // SEARCH PASSENGER
+//
+// Returns:
+// Confirmed: array index
+// Waiting: logical queue position
+// Not found: -1
 // ==============================================
 
 int findPassenger(const char *pnr, int *isWaiting) {
 
     for (int i = 0; i < confirmedCount; i++) {
 
-        if (strcmp(confirmedPassengers[i].pnr, pnr) == 0) {
+        if (strcasecmp(confirmedPassengers[i].pnr, pnr) == 0) {
 
             *isWaiting = 0;
 
@@ -167,13 +201,13 @@ int findPassenger(const char *pnr, int *isWaiting) {
 
     for (int i = 0; i < waitingCount; i++) {
 
-        int index = (queueFront + i) % MAX_PASSENGERS;
+        int actualIndex = (queueFront + i) % MAX_PASSENGERS;
 
-        if (strcmp(waitingQueue[index].pnr, pnr) == 0) {
+        if (strcasecmp(waitingQueue[actualIndex].pnr, pnr) == 0) {
 
             *isWaiting = 1;
 
-            return index;
+            return i;
         }
     }
 
@@ -215,7 +249,6 @@ int getStationIndex(const char *station) {
 int validateJourney(const char *from, const char *to) {
 
     int fromIndex = getStationIndex(from);
-
     int toIndex = getStationIndex(to);
 
     if (fromIndex == -1 || toIndex == -1) {
@@ -227,13 +260,19 @@ int validateJourney(const char *from, const char *to) {
 
 // ==============================================
 // BOOK TICKET
+//
+// Return:
+// 1 = Confirmed
+// 2 = Waiting
+// 0 = Failed
 // ==============================================
 
 int bookTicket(Passenger *passenger) {
 
-    if (confirmedCount >= TOTAL_SEATS &&
-        waitingCount >= MAX_PASSENGERS) {
-
+    if (
+        confirmedCount >= TOTAL_SEATS &&
+        waitingCount >= MAX_PASSENGERS
+    ) {
         return 0;
     }
 
@@ -243,7 +282,7 @@ int bookTicket(Passenger *passenger) {
 
     if (confirmedCount < TOTAL_SEATS) {
 
-        if (!insertConfirmed(*passenger)) {
+        if (!insertConfirmed(passenger)) {
             return 0;
         }
 
@@ -252,15 +291,20 @@ int bookTicket(Passenger *passenger) {
 
     strcpy(passenger->status, "WAITING");
 
+    passenger->seatNumber = 0;
     passenger->waitingNumber = waitingCount + 1;
 
-    passenger->seatNumber = 0;
+    if (!enqueue(*passenger)) {
+        return 0;
+    }
 
-    return enqueue(*passenger) ? 2 : 0;
+    return 2;
 }
 
 // ==============================================
 // CANCEL WAITING PASSENGER
+//
+// index is a logical queue position.
 // ==============================================
 
 int cancelWaiting(int index) {
@@ -269,8 +313,7 @@ int cancelWaiting(int index) {
         return 0;
     }
 
-    int actualIndex =
-        (queueFront + index) % MAX_PASSENGERS;
+    int actualIndex = (queueFront + index) % MAX_PASSENGERS;
 
     Passenger cancelled = waitingQueue[actualIndex];
 
@@ -278,21 +321,38 @@ int cancelWaiting(int index) {
         cancelledPassengers[cancelledCount++] = cancelled;
     }
 
-    // Shift remaining queue elements
+    // Shift remaining queue elements.
+
     for (int i = index; i < waitingCount - 1; i++) {
 
-        int current =
-            (queueFront + i) % MAX_PASSENGERS;
+        int current = (queueFront + i) % MAX_PASSENGERS;
 
-        int next =
-            (queueFront + i + 1) % MAX_PASSENGERS;
+        int next = (queueFront + i + 1) % MAX_PASSENGERS;
 
         waitingQueue[current] = waitingQueue[next];
     }
 
     waitingCount--;
 
+    if (waitingCount == 0) {
+        queueFront = 0;
+    }
+
     return 1;
+}
+
+// ==============================================
+// UPDATE WAITING NUMBERS
+// ==============================================
+
+void updateWaitingNumbers(void) {
+
+    for (int i = 0; i < waitingCount; i++) {
+
+        int index = (queueFront + i) % MAX_PASSENGERS;
+
+        waitingQueue[index].waitingNumber = i + 1;
+    }
 }
 
 // ==============================================
@@ -309,22 +369,21 @@ int cancelTicket(const char *pnr) {
         return 0;
     }
 
-    // Cancel waiting passenger
+    // Cancel waiting passenger.
+
     if (isWaiting) {
 
-        cancelWaiting(index);
-
-        for (int i = 0; i < waitingCount; i++) {
-
-            int pos = (queueFront + i) % MAX_PASSENGERS;
-
-            waitingQueue[pos].waitingNumber = i + 1;
+        if (!cancelWaiting(index)) {
+            return 0;
         }
+
+        updateWaitingNumbers();
 
         return 1;
     }
 
-    // Cancel confirmed passenger
+    // Cancel confirmed passenger.
+
     Passenger cancelled = confirmedPassengers[index];
 
     if (cancelledCount < MAX_PASSENGERS) {
@@ -333,32 +392,25 @@ int cancelTicket(const char *pnr) {
 
     deleteConfirmed(index);
 
-    // FIFO PROMOTION
+    // Promote the first waiting passenger.
+
     if (waitingCount > 0) {
 
         Passenger nextPassenger;
 
         if (dequeue(&nextPassenger)) {
 
-            strcpy(nextPassenger.status, "CONFIRMED");
-
-            insertConfirmed(nextPassenger);
+            insertConfirmed(&nextPassenger);
         }
     }
 
-    // Update waiting numbers
-    for (int i = 0; i < waitingCount; i++) {
-
-        int pos = (queueFront + i) % MAX_PASSENGERS;
-
-        waitingQueue[pos].waitingNumber = i + 1;
-    }
+    updateWaitingNumbers();
 
     return 1;
 }
 
 // ==============================================
-// JSON PASSENGER RESPONSE
+// SEND PASSENGER JSON RESPONSE
 // ==============================================
 
 void sendPassenger(
@@ -369,7 +421,7 @@ void sendPassenger(
     mg_http_reply(
         c,
         200,
-        "Content-Type: application/json\r\n",
+        HEADERS,
         "{"
         "\"success\":true,"
         "\"passenger\":{"
@@ -385,6 +437,7 @@ void sendPassenger(
         "\"fare\":%d"
         "}"
         "}\n",
+
         MG_ESC(p->name),
         p->age,
         MG_ESC(p->from),
@@ -414,30 +467,31 @@ static void event_handler(
 
     struct mg_http_message *hm = ev_data;
 
-    const char *headers =
-        "Content-Type: application/json\r\n"
-        "Access-Control-Allow-Origin: *\r\n"
-        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-        "Access-Control-Allow-Headers: Content-Type\r\n";
+    // ==========================================
+    // OPTIONS PREFLIGHT
+    // ==========================================
 
-    // Browser preflight
     if (mg_match(hm->method, mg_str("OPTIONS"), NULL)) {
 
-        mg_http_reply(c, 204, headers, "");
+        mg_http_reply(c, 204, HEADERS, "");
 
         return;
     }
 
     // ==========================================
     // HEALTH API
+    // GET /api/health
     // ==========================================
 
-    if (mg_match(hm->uri, mg_str("/api/health"), NULL)) {
+    if (
+        mg_match(hm->uri, mg_str("/api/health"), NULL) &&
+        mg_match(hm->method, mg_str("GET"), NULL)
+    ) {
 
         mg_http_reply(
             c,
             200,
-            headers,
+            HEADERS,
             "{"
             "\"success\":true,"
             "\"project\":\"RailSmart\","
@@ -477,6 +531,9 @@ static void event_handler(
             from == NULL ||
             to == NULL ||
             !validAge ||
+            isBlank(name) ||
+            isBlank(from) ||
+            isBlank(to) ||
             age < 1 ||
             age > 120 ||
             age != (int) age ||
@@ -492,7 +549,9 @@ static void event_handler(
             mg_free(date);
 
             mg_http_reply(
-                c, 400, headers,
+                c,
+                400,
+                HEADERS,
                 "{\"success\":false,\"message\":\"Invalid passenger details\"}\n"
             );
 
@@ -517,7 +576,9 @@ static void event_handler(
         if (!validateJourney(p.from, p.to)) {
 
             mg_http_reply(
-                c, 400, headers,
+                c,
+                400,
+                HEADERS,
                 "{\"success\":false,\"message\":\"Invalid journey stations or route\"}\n"
             );
 
@@ -529,7 +590,9 @@ static void event_handler(
         if (result == 0) {
 
             mg_http_reply(
-                c, 400, headers,
+                c,
+                400,
+                HEADERS,
                 "{\"success\":false,\"message\":\"Reservation capacity full\"}\n"
             );
 
@@ -553,11 +616,15 @@ static void event_handler(
 
         char *pnr = mg_json_get_str(hm->body, "$.pnr");
 
-        if (pnr == NULL) {
+        if (pnr == NULL || isBlank(pnr) || strlen(pnr) >= PNR_SIZE) {
+
+            mg_free(pnr);
 
             mg_http_reply(
-                c, 400, headers,
-                "{\"success\":false,\"message\":\"PNR required\"}\n"
+                c,
+                400,
+                HEADERS,
+                "{\"success\":false,\"message\":\"Valid PNR required\"}\n"
             );
 
             return;
@@ -570,14 +637,18 @@ static void event_handler(
         if (result) {
 
             mg_http_reply(
-                c, 200, headers,
+                c,
+                200,
+                HEADERS,
                 "{\"success\":true,\"message\":\"Ticket cancelled successfully\"}\n"
             );
 
         } else {
 
             mg_http_reply(
-                c, 404, headers,
+                c,
+                404,
+                HEADERS,
                 "{\"success\":false,\"message\":\"PNR not found\"}\n"
             );
         }
@@ -611,7 +682,9 @@ static void event_handler(
         if (index == -1) {
 
             mg_http_reply(
-                c, 404, headers,
+                c,
+                404,
+                HEADERS,
                 "{\"success\":false,\"message\":\"PNR not found\"}\n"
             );
 
@@ -620,17 +693,13 @@ static void event_handler(
 
         if (isWaiting) {
 
-            sendPassenger(
-                c,
-                &waitingQueue[index]
-            );
+            int actualIndex = (queueFront + index) % MAX_PASSENGERS;
+
+            sendPassenger(c, &waitingQueue[actualIndex]);
 
         } else {
 
-            sendPassenger(
-                c,
-                &confirmedPassengers[index]
-            );
+            sendPassenger(c, &confirmedPassengers[index]);
         }
 
         return;
@@ -652,11 +721,22 @@ static void event_handler(
             "\"totalSeats\":%d,"
             "\"confirmedCount\":%d,"
             "\"waitingCount\":%d,"
+            "\"cancelledCount\":%d,"
             "\"confirmed\":[",
+
             TOTAL_SEATS,
             confirmedCount,
-            waitingCount
+            waitingCount,
+            cancelledCount
         );
+
+        if (json == NULL) {
+            mg_http_reply(c, 500, HEADERS,
+                "{\"success\":false,\"message\":\"Memory error\"}\n");
+            return;
+        }
+
+        // Confirmed passengers.
 
         for (int i = 0; i < confirmedCount; i++) {
 
@@ -674,6 +754,7 @@ static void event_handler(
                 "\"seatNumber\":%d,"
                 "\"fare\":%d"
                 "}",
+
                 i ? "," : "",
                 MG_ESC(p->name),
                 p->age,
@@ -686,12 +767,25 @@ static void event_handler(
                 p->fare
             );
 
+            if (item == NULL) {
+                mg_free(json);
+                mg_http_reply(c, 500, HEADERS,
+                    "{\"success\":false,\"message\":\"Memory error\"}\n");
+                return;
+            }
+
             char *next = mg_mprintf("%s%s", json, item);
 
             mg_free(json);
             mg_free(item);
 
             json = next;
+
+            if (json == NULL) {
+                mg_http_reply(c, 500, HEADERS,
+                    "{\"success\":false,\"message\":\"Memory error\"}\n");
+                return;
+            }
         }
 
         char *next = mg_mprintf("%s],\"waiting\":[", json);
@@ -699,10 +793,19 @@ static void event_handler(
         mg_free(json);
         json = next;
 
+        if (json == NULL) {
+            mg_http_reply(c, 500, HEADERS,
+                "{\"success\":false,\"message\":\"Memory error\"}\n");
+            return;
+        }
+
+        // Waiting passengers.
+
         for (int i = 0; i < waitingCount; i++) {
 
-            Passenger *p =
-                &waitingQueue[(queueFront + i) % MAX_PASSENGERS];
+            int index = (queueFront + i) % MAX_PASSENGERS;
+
+            Passenger *p = &waitingQueue[index];
 
             char *item = mg_mprintf(
                 "%s{"
@@ -716,6 +819,7 @@ static void event_handler(
                 "\"waitingNumber\":%d,"
                 "\"fare\":%d"
                 "}",
+
                 i ? "," : "",
                 MG_ESC(p->name),
                 p->age,
@@ -728,12 +832,25 @@ static void event_handler(
                 p->fare
             );
 
+            if (item == NULL) {
+                mg_free(json);
+                mg_http_reply(c, 500, HEADERS,
+                    "{\"success\":false,\"message\":\"Memory error\"}\n");
+                return;
+            }
+
             next = mg_mprintf("%s%s", json, item);
 
             mg_free(json);
             mg_free(item);
 
             json = next;
+
+            if (json == NULL) {
+                mg_http_reply(c, 500, HEADERS,
+                    "{\"success\":false,\"message\":\"Memory error\"}\n");
+                return;
+            }
         }
 
         next = mg_mprintf("%s]}", json);
@@ -741,7 +858,13 @@ static void event_handler(
         mg_free(json);
         json = next;
 
-        mg_http_reply(c, 200, headers, "%s\n", json);
+        if (json == NULL) {
+            mg_http_reply(c, 500, HEADERS,
+                "{\"success\":false,\"message\":\"Memory error\"}\n");
+            return;
+        }
+
+        mg_http_reply(c, 200, HEADERS, "%s\n", json);
 
         mg_free(json);
 
@@ -755,7 +878,7 @@ static void event_handler(
     mg_http_reply(
         c,
         404,
-        headers,
+        HEADERS,
         "{\"success\":false,\"message\":\"API route not found\"}\n"
     );
 }
@@ -782,8 +905,6 @@ int main(void) {
         "http://0.0.0.0:%s",
         port
     );
-
-    srand((unsigned int) time(NULL));
 
     mg_mgr_init(&manager);
 
@@ -815,7 +936,6 @@ int main(void) {
     printf("====================================\n");
 
     while (1) {
-
         mg_mgr_poll(&manager, 1000);
     }
 
