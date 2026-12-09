@@ -24,7 +24,7 @@ jobs:
           cp /tmp/mongoose/mongoose.h .
 
       - name: Compile C backend
-        run: gcc -std=c11 -O2 -Wall -Wextra main.c mongoose.c -o railsmart -pthread
-
+        run: gcc -D_DEFAULT_SOURCE -std=c11 -O2 -Wall -Wextra main.c mongoose.c -o railsmart -pthread
+  
       - name: Build successful
         run: echo "RailSmart C backend compiled successfully!"
